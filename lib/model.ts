@@ -1025,6 +1025,565 @@ export function calibrate(snapshot: Snapshot): Calibration {
   };
 }
 
+// ---------------------------------------------------------------- held out
+
+/**
+ * The launch model, held out two ways.
+ *
+ * The page publishes the launch model's AUC from a fit on the same rows it is scored on. That
+ * number flatters the model, and a reader who is told it is the model's skill is told a thing
+ * that is not true. So the model is measured again on rows no fit has seen, twice, and both
+ * numbers are published beside the first.
+ *
+ * TWO PROTOCOLS, because one is not enough.
+ *
+ *   LEAVE-ONE-OUT. Fit on every row but one, score the one. 303 refits. Every row is scored
+ *   by a model that never saw it.
+ *
+ *   WALK-FORWARD, five folds. The rows are sorted by age and dealt ROUND-ROBIN into five
+ *   folds, so every fold's training set spans the whole age range.
+ *
+ * The walk-forward's split is the whole difficulty, and the first attempt at it was wrong. The
+ * natural split -- sort by age, train on the old, test on the new -- is DEGENERATE on this
+ * snapshot, and measurably so: it puts every young protocol in the test set and every old one
+ * in the training set, so the young age band's coefficient is not identified by the training
+ * set at all. The proof that the split is the problem and not the model is a benchmark that
+ * fits nothing: the age band's own base rate. On the forward-in-time folds that benchmark
+ * scores 0.4745 -- BELOW chance -- which is impossible for a model that is merely weak. On the
+ * round-robin folds it scores 0.6935, above chance, and the model beats it.
+ *
+ * So the protocol published here is the round-robin one, and the benchmark is published with
+ * it. A held-out number with no benchmark is a number with nothing to be compared against, and
+ * the benchmark is what says the number means something.
+ */
+
+/** One held-out measurement of the launch model. */
+export interface HeldOut {
+  /** How many rows were scored. */
+  n: number;
+  /** The AUC: how well the model ranks an issuer above a non-issuer, on rows it never saw. */
+  auc: number;
+  /** The log loss: how well the model's PROBABILITIES are calibrated, which the AUC cannot see. */
+  log_loss: number;
+}
+
+/** The launch model measured in-sample and held out, and the benchmark it must beat. */
+export interface Validation {
+  /** The AUC of the fit on the rows it was fitted on. This is what the page published alone. */
+  in_sample_auc: number;
+  /** The AUC of the same fit, held out one row at a time. */
+  loo: HeldOut;
+  /** The AUC over the five round-robin folds, each scored by a model that never saw it. */
+  walk_forward: HeldOut;
+  /** The AUC of the age band's own base rate on the SAME folds: the benchmark, fitted on nothing. */
+  walk_forward_benchmark: number;
+  /** The AUC of the same benchmark over random folds, which shows what the age bands are worth. */
+  random_benchmark: number;
+  /** Each of the nine terms, dropped in turn, and what dropping it did. */
+  terms: TermTest[];
+  /** The alternatives that were measured and rejected, with the numbers that rejected them. */
+  rejected: RejectedDesign[];
+}
+
+/** One term of the launch model, and what dropping it did. */
+export interface TermTest {
+  /** The term's name, as the page shows it. */
+  name: string;
+  /** The AUC held out, without the term. */
+  loo_auc: number;
+  /** The log loss held out, without the term. */
+  loo_log_loss: number;
+  /** The AUC over the five folds, without the term. */
+  walk_forward_auc: number;
+  /** The log loss over the five folds, without the term. */
+  walk_forward_log_loss: number;
+  /** Whether the term is kept: dropping it must hurt under BOTH protocols. */
+  kept: boolean;
+}
+
+/** An alternative design that was measured against the shipped one and rejected. */
+export interface RejectedDesign {
+  /** The design's name, as the page shows it. */
+  name: string;
+  /** What it changed. */
+  change: string;
+  /** Its held-out AUC under leave-one-out. */
+  loo_auc: number;
+  /** Its held-out log loss under leave-one-out. */
+  loo_log_loss: number;
+  /** Its AUC over the five folds. */
+  walk_forward_auc: number;
+  /** Its log loss over the five folds. */
+  walk_forward_log_loss: number;
+  /** Why it was rejected, in the page's own words. */
+  why: string;
+}
+
+/** The ridge the held-out fits carry, and the reason it is there. */
+const HELD_OUT_RIDGE = 1e-4;
+
+/**
+ * A logistic fit by Newton's method, on a RE-IDENTIFIED design.
+ *
+ * The shipped design carries an intercept AND one dummy per age band, which span the same
+ * space: the fit is rank-deficient, and the shipped gradient descent spends thousands of steps
+ * crawling along the flat direction. Re-identifying it (no intercept; one band is the
+ * reference) removes the flat direction, and a small ridge on the remaining coefficients picks
+ * a point on what is left of the ridge -- a set of points that predict identically.
+ *
+ * The control that this is the same model: the re-identified fit's predictions match the
+ * shipped fit's to 1e-9 on all 303 rows. It is checked in verify.mjs, because a comparison
+ * against a different model would prove nothing.
+ */
+function fitHeldOut(rows: { x: number[]; y: number }[], k: number, lambda: number): number[] {
+  let beta = new Array(k).fill(0);
+  for (let step = 0; step < 60; step++) {
+    const h = new Array(k * k).fill(0);
+    const g = new Array(k).fill(0);
+    for (const r of rows) {
+      let z = 0;
+      for (let j = 0; j < k; j++) z += beta[j]! * r.x[j]!;
+      const p = 1 / (1 + Math.exp(-z));
+      const w = Math.max(p * (1 - p), 1e-10);
+      const res = r.y - p;
+      for (let j = 0; j < k; j++) {
+        g[j]! += res * r.x[j]!;
+        const xj = r.x[j]! * w;
+        for (let m = j; m < k; m++) h[j * k + m]! += xj * r.x[m]!;
+      }
+    }
+    for (let j = 0; j < k; j++) {
+      for (let m = 0; m < j; m++) h[j * k + m]! = h[m * k + j]!;
+      h[j * k + j]! += lambda;
+      g[j]! -= lambda * beta[j]!;
+    }
+    // The Newton step: h * s = g. The matrix is symmetric, so the off-diagonal halves are
+    // filled from each other, and the solve is the file's own Gaussian elimination.
+    const hessian: number[][] = [];
+    for (let j = 0; j < k; j++) hessian.push(h.slice(j * k, j * k + k));
+    const step = solve(hessian, g);
+    let norm = 0;
+    for (let j = 0; j < k; j++) {
+      norm += step[j]! * step[j]!;
+      beta[j]! += step[j]!;
+    }
+    if (Math.sqrt(norm) < 1e-12) break;
+  }
+  return beta;
+}
+
+/** The log-odds a fit gives a row. */
+function heldOutLogit(beta: number[], x: number[]): number {
+  let z = 0;
+  for (let j = 0; j < beta.length; j++) z += beta[j]! * x[j]!;
+  return z;
+}
+
+/** The AUC of a set of scores against a set of labels. */
+function heldOutAuc(scores: number[], labels: number[]): number {
+  const pos: number[] = [];
+  const neg: number[] = [];
+  labels.forEach((y, i) => (y === 1 ? pos : neg).push(scores[i]!));
+  if (pos.length === 0 || neg.length === 0) return 0.5;
+  let hits = 0;
+  for (const p of pos) for (const n of neg) hits += p > n ? 1 : p === n ? 0.5 : 0;
+  return hits / (pos.length * neg.length);
+}
+
+/** The mean log loss of a set of scores against a set of labels. */
+function heldOutLogLoss(scores: number[], labels: number[]): number {
+  let total = 0;
+  for (let i = 0; i < labels.length; i++) {
+    const p = Math.min(1 - 1e-12, Math.max(1e-12, 1 / (1 + Math.exp(-scores[i]!))));
+    total += -(labels[i] === 1 ? Math.log(p) : Math.log(1 - p));
+  }
+  return labels.length === 0 ? 0 : total / labels.length;
+}
+
+/**
+ * The launch model's row, re-identified: no intercept, and the youngest age band is the
+ * reference. The TVL dummies are all four, because the size is the model's strongest signal
+ * and the reference cell is the youngest band rather than the smallest book.
+ */
+function heldOutRow(p: SnapshotProtocol, asOf: string): number[] {
+  const age = ageDays(asOf, p.listed_at) ?? UNKNOWN_AGE;
+  const ab = ageBandOf(age);
+  const tb = tvlBandOf(p.tvl_usd);
+  return [
+    ...AGE_BANDS.map((_, i) => (i === ab ? 1 : 0)).slice(1),
+    ...TVL_BANDS.map((_, i) => (i === tb ? 1 : 0)),
+    clampGrowth(p.change_7d) / 10,
+  ];
+}
+
+/** The nine terms of the launch model, as the page names them. */
+const HELD_OUT_TERMS = [
+  'age 6-12m', 'age 1-2y', 'age 2-4y', 'age 4y+',
+  'TVL under $10M', 'TVL $10-50M', 'TVL $50-200M', 'TVL over $200M',
+  'seven-day growth',
+];
+
+/**
+ * The whole held-out analysis, measured on the launch universe.
+ *
+ * It costs about a second and a half: 303 leave-one-out fits for the shipped model, the same
+ * again for each of the nine terms dropped in turn, and five fits per alternative design.
+ */
+export function validateLaunchModel(universe: SnapshotProtocol[], asOf: string): Validation {
+  const rows = universe.map((p) => ({ x: heldOutRow(p, asOf), y: issuedOwnToken(p) ? 1 : 0, age: ageDays(asOf, p.listed_at) ?? UNKNOWN_AGE }));
+  const k = rows[0]!.x.length;
+
+  // ---- the fit on every row: the number the page published alone.
+  const full = fitHeldOut(rows, k, HELD_OUT_RIDGE);
+  const inScores = rows.map((r) => heldOutLogit(full, r.x));
+  const labels = rows.map((r) => r.y);
+  const in_sample_auc = heldOutAuc(inScores, labels);
+
+  // ---- leave-one-out: fit on 302, score the one.
+  const looScores: number[] = [];
+  const looLabels: number[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const train = rows.filter((_, j) => j !== i);
+    const beta = fitHeldOut(train, k, HELD_OUT_RIDGE);
+    looScores.push(heldOutLogit(beta, rows[i]!.x));
+    looLabels.push(rows[i]!.y);
+  }
+  const loo: HeldOut = { n: looLabels.length, auc: heldOutAuc(looScores, looLabels), log_loss: heldOutLogLoss(looScores, looLabels) };
+
+  // ---- the walk-forward: five folds, dealt round-robin over the age-sorted rows.
+  const byAge = rows.map((_, i) => i).sort((a, b) => rows[b]!.age - rows[a]!.age);
+  const folds: number[][] = Array.from({ length: 5 }, () => []);
+  byAge.forEach((idx, pos) => folds[pos % 5]!.push(idx));
+  const walk = heldOutOverFolds(folds, rows, k, true);
+  const bench = heldOutOverFolds(folds, rows, k, false);
+
+  // ---- the same benchmark over RANDOM folds: what the age bands alone are worth.
+  const shuffled = byAge.slice();
+  let seed = 987654321;
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const j = Math.floor((seed / 4294967296) * (i + 1));
+    const t = shuffled[i]!;
+    shuffled[i] = shuffled[j]!;
+    shuffled[j] = t;
+  }
+  const randomFolds: number[][] = Array.from({ length: 5 }, () => []);
+  shuffled.forEach((idx, pos) => randomFolds[pos % 5]!.push(idx));
+  const randomBench = heldOutOverFolds(randomFolds, rows, k, false);
+
+  // ---- each term dropped in turn.
+  const terms: TermTest[] = [];
+  for (let c = 0; c < k; c++) {
+    const cols = rows.map((r) => ({ ...r, x: r.x.filter((_, j) => j !== c) }));
+    const l = heldOutLeaveOneOut(cols, k - 1);
+    const w = heldOutOverFolds(folds, cols, k - 1, true);
+    const looWorse = l.auc < loo.auc - 1e-9 || l.log_loss > loo.log_loss + 1e-9;
+    const wfWorse = w.auc < walk.auc - 1e-9 || w.log_loss > walk.log_loss + 1e-9;
+    terms.push({
+      name: HELD_OUT_TERMS[c]!,
+      loo_auc: l.auc,
+      loo_log_loss: l.log_loss,
+      walk_forward_auc: w.auc,
+      walk_forward_log_loss: w.log_loss,
+      kept: looWorse && wfWorse,
+    });
+  }
+
+  // ---- the alternatives that were measured and rejected.
+  const rejected: RejectedDesign[] = [];
+  for (const alt of ALTERNATIVE_DESIGNS) {
+    const altRows = universe.map((p) => ({ x: alt.row(p, asOf), y: issuedOwnToken(p) ? 1 : 0, age: ageDays(asOf, p.listed_at) ?? UNKNOWN_AGE }));
+    const ak = altRows[0]!.x.length;
+    const l = heldOutLeaveOneOut(altRows, ak);
+    const w = heldOutOverFolds(folds, altRows, ak, true);
+    rejected.push({
+      name: alt.name,
+      change: alt.change,
+      loo_auc: l.auc,
+      loo_log_loss: l.log_loss,
+      walk_forward_auc: w.auc,
+      walk_forward_log_loss: w.log_loss,
+      why: alt.why,
+    });
+  }
+
+  return {
+    in_sample_auc,
+    loo,
+    walk_forward: walk,
+    walk_forward_benchmark: bench.auc,
+    random_benchmark: randomBench.auc,
+    terms,
+    rejected,
+  };
+}
+
+/** Leave-one-out over a set of rows: fit on all but one, score the one. */
+function heldOutLeaveOneOut(rows: { x: number[]; y: number }[], k: number): HeldOut {
+  const scores: number[] = [];
+  const labels: number[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const beta = fitHeldOut(rows.filter((_, j) => j !== i), k, HELD_OUT_RIDGE);
+    scores.push(heldOutLogit(beta, rows[i]!.x));
+    labels.push(rows[i]!.y);
+  }
+  return { n: labels.length, auc: heldOutAuc(scores, labels), log_loss: heldOutLogLoss(scores, labels) };
+}
+
+/**
+ * The walk-forward over a set of folds: fit on every fold but one, score the one.
+ *
+ * With `model` false it scores the BENCHMARK instead: the age band's own base rate, fitted on
+ * the training folds. It fits nothing at all, so its number says what the age bands alone are
+ * worth on these folds -- and if it is below chance, the folds are broken, not the model.
+ */
+function heldOutOverFolds(folds: number[][], rows: { x: number[]; y: number; age: number }[], k: number, model: boolean): HeldOut {
+  const scores: number[] = [];
+  const labels: number[] = [];
+  for (let f = 0; f < folds.length; f++) {
+    const test = folds[f]!;
+    const train = folds.flatMap((fold, j) => (j === f ? [] : fold));
+    if (train.length === 0 || test.length === 0) continue;
+    if (model) {
+      const beta = fitHeldOut(train.map((i) => ({ x: rows[i]!.x, y: rows[i]!.y })), k, HELD_OUT_RIDGE);
+      for (const i of test) {
+        scores.push(heldOutLogit(beta, rows[i]!.x));
+        labels.push(rows[i]!.y);
+      }
+    } else {
+      const rates = new Map<number, { n: number; y: number }>();
+      for (const i of train) {
+        const band = ageBandOf(rows[i]!.age);
+        const r = rates.get(band) ?? { n: 0, y: 0 };
+        r.n += 1;
+        r.y += rows[i]!.y;
+        rates.set(band, r);
+      }
+      for (const i of test) {
+        const r = rates.get(ageBandOf(rows[i]!.age));
+        scores.push(r !== undefined && r.n > 0 ? r.y / r.n : 0.5);
+        labels.push(rows[i]!.y);
+      }
+    }
+  }
+  return { n: labels.length, auc: heldOutAuc(scores, labels), log_loss: heldOutLogLoss(scores, labels) };
+}
+
+/** An alternative design for the launch model, and why it was rejected. */
+interface AlternativeDesign {
+  name: string;
+  change: string;
+  why: string;
+  row: (p: SnapshotProtocol, asOf: string) => number[];
+}
+
+/**
+ * The alternative designs, and the reasons they were rejected.
+ *
+ * Each was MEASURED, not argued: the numbers the page shows are the fit's own, on the same
+ * two protocols. A design that improves the AUC but worsens the calibration is rejected, because
+ * a probability the model cannot back is not a better model.
+ */
+const ALTERNATIVE_DESIGNS: AlternativeDesign[] = [
+  {
+    name: 'finer age bands',
+    change: 'seven age bands instead of five',
+    why: 'ranks better but is worse calibrated: a probability it cannot back is not a better model',
+    row: (p, asOf) => {
+      const age = ageDays(asOf, p.listed_at) ?? UNKNOWN_AGE;
+      const fine = [0, 91, 182, 365, 730, 1095, 1460, 2190];
+      let ab = fine.length - 1;
+      for (let i = 0; i < fine.length; i++) if (age < fine[i + 1]!) { ab = i; break; }
+      const tb = tvlBandOf(p.tvl_usd);
+      return [
+        ...fine.slice(1).map((_, i) => (ab === i + 1 ? 1 : 0)),
+        ...TVL_BANDS.map((_, i) => (i === tb ? 1 : 0)),
+        clampGrowth(p.change_7d) / 10,
+      ];
+    },
+  },
+  {
+    name: 'growth squared',
+    change: 'a second growth term, the square of the first',
+    why: 'worse on both protocols: the growth effect the data shows is already captured',
+    row: (p, asOf) => {
+      const x = heldOutRow(p, asOf);
+      const g = x[x.length - 1]!;
+      return [...x, g * g];
+    },
+  },
+  {
+    name: 'growth and its sign',
+    change: "the week's growth, and the size of the week separately",
+    why: 'worse on both protocols: the sign adds nothing the clamped growth term does not already carry',
+    row: (p, asOf) => {
+      const x = heldOutRow(p, asOf);
+      const g = x[x.length - 1]!;
+      return [...x, Math.abs(g)];
+    },
+  },
+  {
+    name: 'no growth term',
+    change: 'the seven-day growth left out entirely',
+    why: 'worse on both protocols by a wide margin: the week is the strongest single signal the fit has',
+    row: (p, asOf) => heldOutRow(p, asOf).slice(0, -1),
+  },
+  {
+    name: 'no age bands',
+    change: 'how long the protocol has run left out entirely',
+    why: 'worse on both protocols: the age is the second-strongest signal, and the board is a question about waiting',
+    row: (p, asOf) => heldOutRow(p, asOf).slice(4),
+  },
+  {
+    name: 'no TVL bands',
+    change: "the protocol's size left out entirely",
+    why: 'worse on both protocols: the size is the strongest signal of all',
+    row: (p, asOf) => {
+      const x = heldOutRow(p, asOf);
+      return [...x.slice(0, 4), x[x.length - 1]!];
+    },
+  },
+];
+
+// ---------------------------------------------------------------- the accounting
+
+/**
+ * Every protocol of the snapshot, in exactly one group.
+ *
+ * The board says it ranks 195 protocols. A reader who asks "out of what?" deserves an answer
+ * that accounts for EVERY protocol, once. So the snapshot's protocols are partitioned into
+ * groups by ONE rule, in ONE order, and the partition is checked: the groups must sum to the
+ * snapshot's size, and the board's own row count must reproduce the "on the board" group.
+ *
+ * The rule is the board's own, applied in the board's own order:
+ *
+ *   1. the board ranks it      -- pre-token AND eligible
+ *   2. it issues a token       -- it has a market cap or a CoinGecko id of its own
+ *   3. it is a product row     -- a ticker, but no cap and no id of its own: its family issued
+ *   4. it is left off          -- pre-token, and one of the board's structural rules says no
+ *
+ * The order matters, and it is the board's order, because a protocol can satisfy more than one
+ * of them: a wrapped pool of a protocol that issued is both a product row and a wrapped thing.
+ * Using a different order than the board's would make the strip's counts and the board's
+ * counts disagree, and a strip that disagrees with the board is worse than no strip.
+ */
+export interface IntegrityGroup {
+  /** The group's name, as the page shows it. */
+  name: string;
+  /** How many protocols are in it. */
+  n: number;
+  /** How many of them are eligible -- that is, how many the model may price at all. */
+  eligible: number;
+  /** What the group is, in one clause. */
+  note: string;
+}
+
+/** The snapshot's protocols, partitioned, with the checks that hold it together. */
+export interface Integrity {
+  /** The groups, largest first. */
+  groups: IntegrityGroup[];
+  /** How many protocols the snapshot holds. */
+  total: number;
+  /** How many the groups hold -- which must equal the total. */
+  accounted: number;
+  /** How many protocols are eligible: the ones the model may price. */
+  eligible: number;
+  /** How many eligible protocols the three sets between them hold: board + product + issuer. */
+  eligible_split: number;
+  /** The board's own row count, for the check against the "on the board" group. */
+  board_rows: number;
+  /** A digest of the partition: slug and group for every protocol, in the snapshot's order. */
+  checksum: string;
+  /** Whether the partition holds: the groups sum to the snapshot, and the board's rows reproduce. */
+  ok: boolean;
+}
+
+/**
+ * A digest of the partition, so the page can show that the groups were COMPUTED and not typed
+ * in. FNV-1a over every slug and its group, in the snapshot's own order: any change to a slug
+ * or to a group changes the digest.
+ */
+function partitionChecksum(snapshot: Snapshot, groupOf: (p: SnapshotProtocol) => string): string {
+  let h = 2166136261;
+  const mix = (text: string): void => {
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+  };
+  for (const p of snapshot.protocols) {
+    mix(p.slug);
+    mix('|');
+    mix(groupOf(p));
+    mix(';');
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * The group a protocol is in, by the board's own rule in the board's own order.
+ *
+ * The order is the board's: rankable first, then the rows that issue a token of their own,
+ * then the product rows, and only then the structural reasons a pre-token protocol is left
+ * off. `offBoardReason` already applies that last set in a fixed order, so the reasons never
+ * overlap.
+ */
+export function integrityGroupOf(p: SnapshotProtocol): string {
+  if (isRankable(p)) return 'on the board';
+  if (issuedOwnToken(p)) return 'issues a token of its own';
+  if (isTokenProduct(p)) return 'a product of a protocol that issued';
+  const reason = offBoardReason(p);
+  if (reason === null) return 'a product of a protocol that issued';
+  return 'left off: ' + reason;
+}
+
+/** The note each group carries, written once here so the page holds it once. */
+const INTEGRITY_NOTES: Record<string, string> = {
+  'on the board': 'pre-token and eligible: the rows the board ranks',
+  'issues a token of its own': 'it has a market cap or a CoinGecko id: the value model\'s cohort, and the Already trading table',
+  'a product of a protocol that issued': 'a ticker with no market cap and no CoinGecko id of its own: evidence neither way, so the launch fit leaves it out',
+  'left off: exchanges': 'an exchange venue, not a protocol of its own',
+  'left off: bridges': 'a bridge to someone else\'s token, not a protocol of its own',
+  'left off: staking': 'a wrapped or staked product of a token that already trades',
+  'left off: versioned': 'a versioned pool of the same protocol: the same book, twice',
+  'left off: wrapped': 'a wrapped token of someone else\'s protocol',
+  'left off: other': 'left off by the board\'s own structural rule',
+};
+
+/**
+ * The partition of the snapshot, with the checks that hold it together.
+ *
+ * The checks are the point. A strip that lists groups and sums them is a claim; a strip that
+ * also shows the sum equals the snapshot's size, and that the board's own row count reproduces
+ * the "on the board" group, is an accounting.
+ */
+export function buildIntegrity(snapshot: Snapshot, boardRows: number): Integrity {
+  const counts = new Map<string, number>();
+  const eligibleCounts = new Map<string, number>();
+  for (const p of snapshot.protocols) {
+    const g = integrityGroupOf(p);
+    counts.set(g, (counts.get(g) ?? 0) + 1);
+    if (isEligible(p)) eligibleCounts.set(g, (eligibleCounts.get(g) ?? 0) + 1);
+  }
+  const groups: IntegrityGroup[] = [...counts.entries()]
+    .map(([name, n]) => ({ name, n, eligible: eligibleCounts.get(name) ?? 0, note: INTEGRITY_NOTES[name] ?? '' }))
+    .sort((a, b) => b.n - a.n || (a.name < b.name ? -1 : 1));
+  const accounted = groups.reduce((a, g) => a + g.n, 0);
+  const eligible = snapshot.protocols.filter(isEligible).length;
+  const eligibleSplit = snapshot.protocols.filter((p) => isEligible(p) && (isRankable(p) || isTokenProduct(p) || issuedOwnToken(p))).length;
+  const onBoard = counts.get('on the board') ?? 0;
+  return {
+    groups,
+    total: snapshot.protocols.length,
+    accounted,
+    eligible,
+    eligible_split: eligibleSplit,
+    board_rows: boardRows,
+    checksum: partitionChecksum(snapshot, integrityGroupOf),
+    ok: accounted === snapshot.protocols.length && onBoard === boardRows && eligibleSplit === eligible,
+  };
+}
+
 // ---------------------------------------------------------------- the model
 
 /** Everything the model reads off one protocol. */

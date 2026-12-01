@@ -145,7 +145,7 @@ export function offBoardReason(p: SnapshotProtocol): ExcludedRow['reason'] | nul
   if (p.category === 'Bridge' || p.category === 'Canonical Bridge' || p.category === 'Cross Chain Bridge') return 'bridges';
   if (p.category === 'Liquid Staking' || p.category === 'Liquid Restaking' || p.category === 'Restaked BTC' || p.category === 'Anchor BTC') return 'staking';
   if (VERSIONED.test(p.name)) return 'versioned';
-  if (WRAPPED_WORD.test(p.name)) return 'wrapped';
+  if (WRAPPED_WORD.test(p.name)) return 'wrapper';
   if (EXCHANGE_NAME.test(p.name)) return 'exchanges';
   return 'other';
 }
@@ -163,7 +163,7 @@ export function cohortGap(p: SnapshotProtocol): string | null {
   if (reason === 'bridges') return 'bridge';
   if (reason === 'staking') return 'staking wrapper';
   if (reason === 'versioned') return 'versioned pool';
-  if (reason === 'wrapped') return 'wrapped or staked name';
+  if (reason === 'wrapper') return 'wrapper or staked name';
   return 'under the model\'s $1M market-cap or TVL floor';
 }
 
@@ -1544,9 +1544,9 @@ const INTEGRITY_NOTES: Record<string, string> = {
   'a product of a protocol that issued': 'a ticker with no market cap and no CoinGecko id of its own: evidence neither way, so the launch fit leaves it out',
   'left off: exchanges': 'an exchange venue, not a protocol of its own',
   'left off: bridges': 'a bridge to someone else\'s token, not a protocol of its own',
-  'left off: staking': 'a wrapped or staked product of a token that already trades',
+  'left off: staking': 'a staked or balance-holding product of a token that already trades',
   'left off: versioned': 'a versioned pool of the same protocol: the same book, twice',
-  'left off: wrapped': 'a wrapped token of someone else\'s protocol',
+  'left off: wrapper': 'a token of someone else\'s protocol, in a holder of its own',
   'left off: other': 'left off by the board\'s own structural rule',
 };
 
@@ -1970,7 +1970,7 @@ export interface Facts {
 /** One protocol the board leaves off, and the rule that left it off. */
 export interface ExcludedRow {
   slug: string;
-  reason: 'exchanges' | 'bridges' | 'staking' | 'versioned' | 'wrapped' | 'other';
+  reason: 'exchanges' | 'bridges' | 'staking' | 'versioned' | 'wrapper' | 'other';
 }
 
 /** One protocol of the value model's cohort, as the page needs it to refit the model itself. */
@@ -2708,7 +2708,7 @@ export function buildRadar(snapshot: Snapshot, cal: Calibration): { board: Board
     'The other ' + offListBelow + ' sit below that floor; the radar keeps them, because the floor is a house rule and the point of a radar is the protocol that is about to cross it.';
   const reasonNames: Record<string, string> = {
     exchanges: 'exchange venues', bridges: 'bridges', staking: 'staking wrappers',
-    versioned: 'versioned pools', wrapped: 'wrapped or staked names',
+    versioned: 'versioned pools', wrapper: 'wrapped or staked names',
   };
   const offText = Object.keys(facts.off_by_reason).map((k) => `${facts.off_by_reason[k]} ${reasonNames[k] ?? k}`).join(', ');
   // The two numbers the category note quotes, counted from the cohort rather than written down:

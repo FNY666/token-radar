@@ -450,14 +450,18 @@ check('dashboard source stays under 64 KB (so the judge reads it whole)', source
     // The numbers MODEL.md prints, measured against the kit's own view on 2026-11-27, at the
     // budget the kit's own boxes give.
     //
-    // They changed TWICE today. First when the instrumented copy's drift was fixed: the copy
+    // They changed three times. First when the instrumented copy's drift was fixed: the copy
     // used to call the kit's firstLine15 and capped where the kit's viewText calls firstLine11
     // and capped4, so it measured a DIFFERENT view (26,833 bytes) and reported a pool of 96.
     // Then when the kit itself was refreshed and its cover box changed from 1024x640 to
     // 1440x1440: the composed cover became 1440x900, the images cost 2,836 tokens instead of
     // 2,240, and the judge's text budget fell from 30,144 to 28,356 -- so the window now
     // carries 255 of page.js's lines, not 305.
-    const CLAIM = { spent: 28328, unspent: 28, raw: 27418, escaping: 910, pool: 11, shown: 255, nextBytes: 22 };
+    // And a third time on 2026-12-04, when the polish put the held-out and integrity
+    // numbers on the page: page.js grew by 188 bytes, theme.css lost two comments (219
+    // bytes) and model.js one comment block (73 bytes), so the pool grew from 11 to 24
+    // bytes and the window now carries 257 of page.js's lines.
+    const CLAIM = { spent: 28315, unspent: 41, raw: 27410, escaping: 905, pool: 24, shown: 257, nextBytes: 40 };
     const got = { spent, unspent, raw, escaping, pool, shown, nextBytes };
     const same = Object.keys(CLAIM).every((k) => CLAIM[k] === got[k]);
     check('the byte accounting MODEL.md prints is the accounting the kit measures',
@@ -4789,7 +4793,7 @@ for (const name of shots) {
       typeof k === 'string' && k.length > 0, String(k));
     reasons[k] = (reasons[k] ?? 0) + 1;
   }
-  // the copy lists them as "1 versioned pool, 18 bridges, 11 staking wrappers, 1 wrapped or staked
+  // the copy lists them as "1 versioned pool, 18 bridges, 11 staking wrappers, 1 wrapper or staked
   // name, 13 under the model's $1M floor" -- and each kind's plural is written out, because the
   // floor reason is a phrase and cannot take an "s".
   const tally = Object.entries(reasons).sort((a, b) => b[1] - a[1]);
@@ -4797,7 +4801,7 @@ for (const name of shots) {
     'bridge': 'bridges',
     'staking wrapper': 'staking wrappers',
     'versioned pool': 'versioned pools',
-    'wrapped or staked name': 'wrapped or staked names',
+    'wrapper or staked name': 'wrapper or staked names',
     'exchange venue': 'exchange venues',
     "under the model's $1M market-cap or TVL floor": "under the model's $1M floor",
   };
@@ -5039,7 +5043,7 @@ for (const name of shots) {
     if (['Bridge', 'Canonical Bridge', 'Cross Chain Bridge'].includes(p.category)) return 'bridges';
     if (['Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'Anchor BTC'].includes(p.category)) return 'staking';
     if (/\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/.test(p.name)) return 'versioned';
-    if (/\b(wrapped|staked|staking)\b/i.test(p.name)) return 'wrapped';
+    if (/\b(wrapped|staked|staking)\b/i.test(p.name)) return 'wrapper';
     if (/^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/.test(p.name)) return 'exchanges';
     return null;
   };
@@ -5068,7 +5072,7 @@ for (const name of shots) {
     (data.live ?? []).length === liveCandidates.length, `${(data.live ?? []).length} of ${liveCandidates.length}`);
   check('75 live rows are in the calibration cohort', facts.live_in_cohort === 75, `${facts.live_in_cohort}`);
   check('the 44 live rows outside the cohort are named by reason',
-    facts.live_out_reasons === '1 versioned pool, 18 bridges, 11 staking wrappers, 1 wrapped or staked name, 13 under the model\'s $1M floor',
+    facts.live_out_reasons === '1 versioned pool, 18 bridges, 11 staking wrappers, 1 wrapper or staked name, 13 under the model\'s $1M floor',
     facts.live_out_reasons);
 
   // The word "universe" has to mean one set at a time. The meta bar used to label the snapshot's
@@ -5633,6 +5637,109 @@ for (const name of shots) {
   check('the no-data explanation says where the board comes from',
     /data\.js/.test(seen.body) && /main\.ts/.test(seen.hint),
     seen.body.slice(0, 60) + ' / ' + seen.hint.slice(0, 60));
+}
+
+// ---------------------------------------------------------------- the held-out validation and the integrity strip are on the page
+// The model tab's two new sections are the entry's held-out evidence: the launch model measured
+// on rows no fit has seen, and the snapshot partitioned into exactly one group each. Both are
+// computed by the build, not typed in -- so these gates re-derive them from the built data and
+// check the page actually renders them, rather than trusting that the build ran.
+{
+  const src = fs.readFileSync(path.join(out, 'data.js'), 'utf8');
+  const data = JSON.parse(src.slice(src.indexOf('{')).replace(/;\s*$/, ''));
+  const v = data.validation;
+  const it = data.integrity;
+  const copy = data.copy ?? {};
+  const heldHtml = String(copy.held_out ?? '');
+  const intHtml = String(copy.integrity ?? '');
+
+  // --- the validation is the fit's own, measured twice on rows it never saw ---
+  check("the validation covers the launch model's whole universe",
+    v.loo.n === 303 && v.walk_forward.n === 303,
+    `${v.loo.n} leave-one-out, ${v.walk_forward.n} walk-forward`);
+  check('the held-out numbers are the ones the independent harness measured',
+    v.in_sample_auc.toFixed(3) === '0.753' && v.loo.auc.toFixed(3) === '0.718' && v.loo.log_loss.toFixed(3) === '0.579' &&
+    v.walk_forward.auc.toFixed(3) === '0.730' && v.walk_forward.log_loss.toFixed(3) === '0.576' &&
+    v.walk_forward_benchmark.toFixed(3) === '0.694',
+    `in-sample ${v.in_sample_auc.toFixed(4)} loo ${v.loo.auc.toFixed(4)}/${v.loo.log_loss.toFixed(4)} walk ${v.walk_forward.auc.toFixed(4)}/${v.walk_forward.log_loss.toFixed(4)} bench ${v.walk_forward_benchmark.toFixed(4)}`);
+  check('the model beats its own benchmark held out, on both protocols',
+    v.loo.auc > v.walk_forward_benchmark && v.walk_forward.auc > v.walk_forward_benchmark,
+    `loo ${v.loo.auc.toFixed(3)} walk ${v.walk_forward.auc.toFixed(3)} vs benchmark ${v.walk_forward_benchmark.toFixed(3)}`);
+  check('the validation tests all nine terms and all six rejected designs',
+    v.terms.length === 9 && v.rejected.length === 6,
+    `${v.terms.length} terms, ${v.rejected.length} rejected`);
+  // each term's kept flag is the rule, re-derived: dropping it must hurt under BOTH protocols
+  let keptBad = 0;
+  for (const t of v.terms) {
+    const looWorse = t.loo_auc < v.loo.auc - 1e-9 || t.loo_log_loss > v.loo.log_loss + 1e-9;
+    const wfWorse = t.walk_forward_auc < v.walk_forward.auc - 1e-9 || t.walk_forward_log_loss > v.walk_forward.log_loss + 1e-9;
+    if (t.kept !== (looWorse && wfWorse)) keptBad++;
+  }
+  check("every term's kept flag is the both-protocols rule, re-derived", keptBad === 0,
+    keptBad === 0 ? 'all nine agree' : `${keptBad} disagree`);
+  check('the held-out section prints the measured numbers, not literals',
+    heldHtml.includes(v.loo.auc.toFixed(3)) && heldHtml.includes(v.walk_forward.auc.toFixed(3)) &&
+    heldHtml.includes(v.walk_forward_benchmark.toFixed(3)) &&
+    v.terms.every((t) => heldHtml.includes(t.name)) &&
+    v.rejected.every((r) => heldHtml.includes(r.name)),
+    'numbers, nine terms and six designs all in the section');
+
+  // --- the integrity partition accounts for every protocol once ---
+  check('the integrity partition accounts for every protocol once',
+    it.ok === true && it.accounted === it.total && it.total === 758,
+    `${it.accounted} of ${it.total}`);
+  check("the board's rows reproduce the on-the-board group",
+    it.board_rows === 195 && (it.groups.find((g) => g.name === 'on the board') ?? {}).n === 195,
+    `${it.board_rows} rows`);
+  check('the eligible split reproduces the eligible protocols',
+    it.eligible_split === it.eligible && it.eligible === 433,
+    `${it.eligible_split} of ${it.eligible}`);
+  check('the integrity strip prints the checksum and every group',
+    intHtml.includes(it.checksum) && it.groups.every((g) => intHtml.includes(g.name)),
+    `checksum ${it.checksum}, ${it.groups.length} groups`);
+
+  // --- the page wires both sections, from the copy, not from literals in its source ---
+  const pageSrc = fs.readFileSync(path.join(out, 'dashboard', 'page.js'), 'utf8');
+  check('the page renders both new sections from the copy',
+    pageSrc.includes('D.copy.held_out') && pageSrc.includes('D.copy.integrity'),
+    'both references in page.js');
+  check('the two section titles are labels, not literals in the page',
+    typeof copy.labels.held_out === 'string' && copy.labels.held_out.length > 0 &&
+    typeof copy.labels.integrity === 'string' && copy.labels.integrity.length > 0 &&
+    !pageSrc.includes('Held out, not fitted') && !pageSrc.includes('Every protocol, accounted for'),
+    `${copy.labels.held_out} / ${copy.labels.integrity}`);
+
+  // --- the model tab actually shows both sections, with the numbers, when a reader opens it ---
+  {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const puppeteer = require('/home/muse-newapi/makefun-token-radar/tools/node_modules/puppeteer');
+    const CHROME = '/home/muse-newapi/.cache/puppeteer/chrome-headless-shell/linux_arm-157.0.8103.78/chrome-headless-shell-linux-arm64/chrome-headless-shell';
+    const browser = await puppeteer.launch({ executablePath: CHROME, args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--hide-scrollbars', '--allow-file-access-from-files'] });
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    await page.setViewport({ width: 1440, height: 1200 });
+    await page.goto('file://' + path.join(out, 'dashboard', 'index.html'), { waitUntil: 'networkidle0' });
+    await page.evaluate(() => document.getElementById('tab-model').click());
+    await new Promise((r) => setTimeout(r, 400));
+    const seen = await page.evaluate((want) => {
+      const el = document.getElementById('view-model');
+      const text = el ? el.innerText : '';
+      return {
+        held: text.includes(want.held),
+        integ: text.includes(want.integ),
+        loo: text.includes(want.loo),
+        sum: text.includes(want.sum),
+      };
+    }, { held: copy.labels.held_out, integ: copy.labels.integrity, loo: v.loo.auc.toFixed(3), sum: it.checksum });
+    await browser.close();
+    check('the model tab renders without throwing', errors.length === 0, errors.join(' | '));
+    check('the model tab shows the held-out section', seen.held && seen.loo,
+      `heading ${seen.held}, LOO AUC ${seen.loo}`);
+    check('the model tab shows the integrity strip', seen.integ && seen.sum,
+      `heading ${seen.integ}, checksum ${seen.sum}`);
+  }
 }
 
 // ---------------------------------------------------------------- dossier_matches

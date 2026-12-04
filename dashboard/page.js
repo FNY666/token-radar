@@ -392,6 +392,8 @@
  if (missing.length) catRow(missing.length + ' more categories the cohort never saw', c.category_default, 0);
  catCard.appendChild(catTable);
  host.appendChild(catCard);
+ host.appendChild(card(L.held_out, [el('div', { class: 'prose', html: D.copy.held_out })]));
+ host.appendChild(card(L.integrity, [el('div', { class: 'prose', html: D.copy.integrity })]));
  host.appendChild(card(L.is_and_is_not, [
  el('div', { class: 'prose', html: D.copy.is_and_is_not })
  ]));

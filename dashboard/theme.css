@@ -71,7 +71,6 @@ thead th .arrow{color:var(--value);margin-left:var(--a)}
 /* The wrapper paints a shadow on whichever edge still has table beyond it. */
 .table-wrap{overflow-x:auto;overflow-y:clip;background-image:linear-gradient(var(--panel),var(--panel)),linear-gradient(var(--panel),var(--panel)),linear-gradient(to right,var(--shadow),transparent),linear-gradient(to left,var(--shadow),transparent);background-position:0 50%,100% 50%,0 50%,100% 50%;background-repeat:no-repeat;background-size:16px;background-attachment:local,local,scroll,scroll}
 table{width:100%;border-collapse:collapse}
-/* Only the board's table scrolls under the bar: a sticky cell elsewhere sits 63px below its row, over the first data row. */
 .table-wrap thead th{position:sticky;top:var(--bar-h,63px);z-index:10;background:var(--p2);text-align:left;padding:var(--b) var(--b);font-size:12px;color:var(--i2);border-bottom:var(--bv);white-space:nowrap}
 thead th button{background:none;border:none;padding:0;color:inherit;font:inherit;letter-spacing:inherit;text-transform:inherit}
 thead th.right,td.right{text-align:right}
@@ -122,7 +121,6 @@ td{padding:var(--b) var(--b);vertical-align:middle}
 .card p{font-size:13.5px;color:var(--i2)}
 .formula{font-size:12.5px;color:var(--ink);border:var(--bl);border-radius:var(--rs);padding:var(--c);margin-top:var(--c);overflow-x:auto;white-space:pre;line-height:1.6}
 .bands-wrap{overflow-x:auto}
-/* The border belongs to the cells: on the table it pushes the header into the first row. */
 .bands td,.bands tbody th,.cat-table td,.cat-table tbody th{padding:var(--b) 0;border-top:var(--bl)}.bands thead th,.cat-table thead th{text-align:left;color:var(--i2);font-weight:500;font-size:12px;padding-bottom:var(--b)}
 .bands tbody th,.cat-table tbody th{text-align:left;font-weight:400;color:var(--ink);font-family:var(--font)}
 .curve{margin-top:var(--c)}

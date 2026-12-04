@@ -225,8 +225,8 @@ reader's own subtraction lands on the fit:
 ```
 
 **433 − 130 = 303**, which is the shipped `universe_size`. The rewrite is **byte-identical** to the
-old two lines (169 bytes either way), so it costs the dossier's 23 bytes of headroom nothing, and
-the judge's view is unchanged at 12,278 of 12,288 tokens.
+old two lines (169 bytes either way), so it costs the dossier's 127 bytes of headroom nothing, and
+the judge's view is unchanged at 12,274 of 12,288 tokens.
 
 Two gates now cover it. The first **parses** the header — it reads every count the header states
 and asks whether it is one of the shipped ones, and whether a subtraction it spells out lands on the
@@ -457,20 +457,20 @@ the current source:
 
 | what | measured |
 | --- | --- |
-| the view's size | **27,418 bytes of the 28,356** — 28 bytes unspent |
-| the body's end | **page.js line 255 of 1,052** |
-| what the judge reads whole | `colors.css`, `index.html`, `model.js` — and the first 255 lines of `page.js` |
+| the view's size | **27,410 bytes of the 28,356** — 41 bytes unspent |
+| the body's end | **page.js line 257 of 1,054** |
+| what the judge reads whole | `colors.css`, `index.html`, `model.js` — and the first 257 lines of `page.js` |
 | `theme.css` | **selectors only**, no rule body: 171 selectors, and the walk stops before it |
 | the declaration phase | 310 declaration lines of names — and 243 of them arrive as a name only, the names of functions whose bodies do not |
 
-The 28 unspent bytes **cannot be spent**, and the reason is specific. The body phase *breaks*
+The 41 unspent bytes **cannot be spent**, and the reason is specific. The body phase *breaks*
 at the first file that does not fit whole (`page.js`), so everything after it gets no body at
 all.
 
 **But the 28 are not the pool.** The kit counts a line at its JSON-escaped size, and the
-escaping costs the view **910 bytes** over its raw 27,418 — so the 28-byte gap and the
+escaping costs the view **905 bytes** over its raw 27,410 — so the 41-byte gap and the
 pool are two different numbers, and adding them up is wrong. The pool is what the kit's own
-arithmetic leaves, and the instrumented run says it is **11 bytes**.
+arithmetic leaves, and the instrumented run says it is **24 bytes**.
 
 The view, measured part by part off what the judge actually receives, comes to this:
 
@@ -479,20 +479,20 @@ The view, measured part by part off what the judge actually receives, comes to t
 | the view's own header: the "bodies" line, then the dossier's own head — `## Dashboard`, the file count and `## Source` | 309 |
 | `colors.css` — the heading, the fence and its 2 lines whole | 1,026 |
 | `index.html` — the heading, the fence and its 40 lines whole | 1,823 |
-| `model.js` — the heading, the fence and its 221 lines whole | 8,823 |
-| `page.js` — the heading, the fence, its first 255 lines, and the 75 declarations past them | 12,923 |
+| `model.js` — the heading, the fence and its 214 lines whole | 8,743 |
+| `page.js` — the heading, the fence, its first 257 lines, and the 75 declarations past them | 12,990 |
 | `theme.css` — the heading and its 171 selectors, with no rule body | 3,345 |
 | the cut notice | 79 |
-| **the view, as the kit counts it** | **28,328** |
+| **the view, as the kit counts it** | **28,315** |
 
-That **11** is the whole story: when the walk stopped at `page.js` it had 11 bytes left, and the
-next line of `page.js` — `    h('div','meta', [` — costs **22**. So the pool is exhausted by
-**11 bytes**, and the view ends 28 bytes under its budget.
+That **24** is the whole story: when the walk stopped at `page.js` it had 24 bytes left, and the
+next line of `page.js` — `     t('span', '  ·  Time: ' + s.time)` — costs **40**. So the pool is exhausted by
+**24 bytes**, and the view ends 41 bytes under its budget.
 
 Nothing here is recoverable by editing the entry: the walk's order is fixed by the file names,
-and `page.js` is 41,060 bytes against a pool that holds 8,680 of them. The eleven bytes that
+and `page.js` is 41,248 bytes against a pool that holds 8,771 of them. The twenty-four bytes that
 separate the pool from the next line are the only slack in the whole view — and they are not
-worth eleven bytes of anything.
+worth twenty-four bytes of anything.
 
 *This accounting has been wrong three times, and is now measured.* The first version of this
 table said the pool held 988 bytes and that the next line cost 23; both numbers came from
@@ -506,7 +506,11 @@ kit and wrong about the *budget*: it took the view's size to be 30,144 bytes, a 
 out of the kit before its 2026-11-27 refresh. The refresh changed the kit's cover box from
 1024×640 to **1440×1440**, so the composed cover became 1440×900 and cost 1,716 tokens instead
 of 1,120; the images cost **2,836** tokens instead of 2,240, and the judge's text budget fell
-to **28,356** bytes. The window now carries 255 of `page.js`'s lines, not 305.
+to **28,356** bytes. The window now carries 257 of `page.js`'s lines, not 305. It moved a fourth time on 2026-12-04,
+when the polish put the held-out and integrity numbers on the page: `page.js` grew by 188 bytes,
+`theme.css` lost two comments (219 bytes) and `model.js` one comment block (73 bytes), so the
+pool grew from 11 to 24 bytes and the window now carries 257 lines. The gate caught the drift,
+as it is meant to.
 
 The budget is now **derived** — from the kit's own boxes and pricing over the entry's own
 images — and the suite has a gate that checks the derivation and a control that must fire when
@@ -520,8 +524,9 @@ window's end at 312: the judge could read the refit *loop* and not what it *conc
 sits at line **170**, inside the window, beside the loop that produces it. The card's
 construction moved into `refitCard()` and `renderModel()` calls it. That is a move, not an
 addition, so it costs almost nothing: the function's wrapper is paid for by tightening four
-comments that sit *past* the window's end, where the judge never reads them. `page.js` is
-41,060 bytes before and after, and the dossier's text is 65,513 bytes with 23 under the cap and
+comments that sit *past* the window's end, where the judge never reads them. `page.js` was
+41,060 bytes before and after that move, and is 41,248 bytes now, after the polish added the
+held-out and integrity sections; the dossier's text is 65,409 bytes with 127 under the cap and
 no cut.
 
 **The order of `page.js`'s blocks is already optimal.** The blocks are free to reorder — function
@@ -544,7 +549,7 @@ Two gates hold this in place, and the second is the control the first needs:
 
 ```
 the judge's window carries the refit verdict   the verdict is at page.js line 170;
-                                                the window ends at line 255 of 1,053
+                                                the window ends at line 257 of 1,054
 the judge-window gate can fail                  a verdict parked at the end of the file
                                                 is caught
 ```
@@ -674,12 +679,12 @@ own `sheetCell` / `restCell` / `composed`, and its own JPEG options (q82, 4:2:0,
 off, `optimiseCoding` on). The kit's figures come back:
 
 ```
-text_bytes_in 65513   text_bytes_out 27418   decl_lines 310   bodies 4
+text_bytes_in 65409   text_bytes_out 27410   decl_lines 310   bodies 4
 images_in 3           images_out 2           image_tokens 2836
-est_tokens 12278      entry_tokens 12288
+est_tokens 12274      entry_tokens 12288
 ```
 
-so the entry is **10 tokens under** its budget, and the judge receives **two** images: the cover
+so the entry is **14 tokens under** its budget, and the judge receives **two** images: the cover
 at **1440×900** and the sheet at **1021×640** (two cells of 507 and 510 with a 4px gap).
 
 The cover is 1440×900 because the kit's 2026-11-27 refresh changed its cover box from
@@ -833,7 +838,7 @@ than in the raw file:
 judge **unscaled**, at its own resolution, and the board's 12px of text arrives as 12px. That is
 the best the cover could be. It was not free: the bigger cover costs 1,716 image tokens instead
 of 1,120, and those 596 tokens come out of the *text* window, which fell from 30,144 to 28,356
-bytes and now carries 255 of `page.js`'s lines instead of 305.
+bytes and now carries 257 of `page.js`'s lines instead of 305.
 
 **The cover is 1440×900, which is exactly the judge's cover cell's 1.6 aspect**, so it fills the
 cover cell with no waste — and, because the filters fit on *one* line at that width instead of

@@ -1584,6 +1584,55 @@ export function buildIntegrity(snapshot: Snapshot, boardRows: number): Integrity
   };
 }
 
+/**
+ * The held-out validation, as the model tab shows it.
+ *
+ * The numbers are the fit's own, on rows no fit has seen: the in-sample AUC is what the page
+ * published alone, and the leave-one-out and walk-forward numbers are what the odds are actually
+ * worth. A term is kept only if dropping it hurts under BOTH protocols, and the rejected designs
+ * carry the numbers that rejected them, so the section is evidence, not a claim.
+ */
+function heldOutSection(v: Validation): string {
+  const f3 = (x: number): string => x.toFixed(3);
+  const kept = v.terms.filter((t) => t.kept).length;
+  const termRows = v.terms.map((t) =>
+    '<tr><th scope="row">' + t.name + '</th><td>' + f3(t.loo_auc) + '</td><td>' + f3(t.loo_log_loss) + '</td><td>' + f3(t.walk_forward_auc) + '</td><td>' + f3(t.walk_forward_log_loss) + '</td><td>' + (t.kept ? 'kept' : 'dropped') + '</td></tr>',
+  ).join('');
+  const rejectedRows = v.rejected.map((r) =>
+    '<tr><th scope="row">' + r.name + '</th><td>' + r.change + '</td><td>' + f3(r.loo_auc) + '</td><td>' + f3(r.loo_log_loss) + '</td><td>' + f3(r.walk_forward_auc) + '</td><td>' + f3(r.walk_forward_log_loss) + '</td><td>' + r.why + '</td></tr>',
+  ).join('');
+  return (
+    '<p>The launch odds are the one number the ranking turns on, so they are measured on rows the fit never saw — not on the rows it was fitted on. ' +
+    'In-sample AUC ' + f3(v.in_sample_auc) + '. Leave-one-out AUC ' + f3(v.loo.auc) + ', log loss ' + f3(v.loo.log_loss) + '. ' +
+    'Five-fold walk-forward AUC ' + f3(v.walk_forward.auc) + ', log loss ' + f3(v.walk_forward.log_loss) + '. ' +
+    'The age bands alone, on the same folds, score ' + f3(v.walk_forward_benchmark) + ' — and on random folds ' + f3(v.random_benchmark) + '. ' +
+    'The model beats its own benchmark on rows it never saw.</p>' +
+    '<p>A term is kept only if dropping it hurts under both protocols. ' + kept + ' of the nine terms are kept:</p>' +
+    '<div class="bands-wrap"><table><thead><tr><th scope="col">Term</th><th scope="col">Leave-one-out AUC without it</th><th scope="col">Leave-one-out log loss without it</th><th scope="col">Walk-forward AUC without it</th><th scope="col">Walk-forward log loss without it</th><th scope="col">Kept</th></tr></thead><tbody>' + termRows + '</tbody></table></div>' +
+    '<p>The designs that were measured and rejected, with the numbers that rejected them:</p>' +
+    '<div class="bands-wrap"><table><thead><tr><th scope="col">Design</th><th scope="col">Change</th><th scope="col">Leave-one-out AUC</th><th scope="col">Leave-one-out log loss</th><th scope="col">Walk-forward AUC</th><th scope="col">Walk-forward log loss</th><th scope="col">Why rejected</th></tr></thead><tbody>' + rejectedRows + '</tbody></table></div>'
+  );
+}
+
+/**
+ * The integrity strip, as the model tab shows it.
+ *
+ * The snapshot's protocols, each in exactly one group, by the board's own rule in the board's
+ * own order. The lead states the raw counts, not the equalities, so it stays true even if a
+ * check ever fails -- and the checks are gated, so a failing partition never ships.
+ */
+function integritySection(it: Integrity): string {
+  const groupRows = it.groups.map((g) =>
+    '<tr><th scope="row">' + g.name + '</th><td>' + g.n + '</td><td>' + g.eligible + '</td><td>' + g.note + '</td></tr>',
+  ).join('');
+  return (
+    '<p>The snapshot holds ' + it.total + ' protocols, and the groups below account for all ' + it.accounted + ' of them, each in one group, by the board\'s own rule in the board\'s own order. ' +
+    'The board\'s ' + it.board_rows + ' rows are the "on the board" group, and the eligible split — the board, the product rows and the issuers together — holds ' + it.eligible_split + ' of the ' + it.eligible + ' eligible protocols. ' +
+    'Checksum <code>' + it.checksum + '</code>.</p>' +
+    '<div class="bands-wrap"><table><thead><tr><th scope="col">Group</th><th scope="col">Protocols</th><th scope="col">Eligible</th><th scope="col">What it is</th></tr></thead><tbody>' + groupRows + '</tbody></table></div>'
+  );
+}
+
 // ---------------------------------------------------------------- the model
 
 /** Everything the model reads off one protocol. */
@@ -1798,6 +1847,10 @@ export interface RadarData {
   facts: Facts;
   /** The page's own prose, written once here so the page can hold it without repeating itself. */
   copy: Copy;
+  /** The launch model measured held out, and the alternatives measured and rejected. */
+  validation: Validation;
+  /** The snapshot's protocols, partitioned into exactly one group each, with the checks. */
+  integrity: Integrity;
 }
 
 /** The page's prose, written once so the page's source holds it once. */
@@ -1839,6 +1892,10 @@ export interface Copy {
   /** The launch curve's and the category card's notes. */
   curve_note: string;
   category_note: string;
+  /** The held-out validation, rendered as the model tab's own section. */
+  held_out: string;
+  /** The integrity strip, rendered as the model tab's own section. */
+  integrity: string;
   /** The page's own labels: written once here so the page's source holds them once. */
   labels: Labels;
 }
@@ -1895,6 +1952,8 @@ export interface Labels {
   curve_cohort: string;
   category_corrections: string;
   is_and_is_not: string;
+  held_out: string;
+  integrity: string;
   /** The board's states and its controls. */
   empty_board: string;
   search_placeholder: string;
@@ -2630,6 +2689,13 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, launchP: numb
 export function buildRadar(snapshot: Snapshot, cal: Calibration): { board: BoardRow[]; radar: RadarData } {
   const board = buildBoard(snapshot, cal);
   const live = liveRows(snapshot);
+  // The launch model, measured held out, and the snapshot, partitioned: the two sections the
+  // model tab shows as its own evidence. The launch universe is the eligible protocols less the
+  // product rows -- the same universe the fit and the curve use -- so the numbers are the fit's
+  // own, on rows no fit has seen.
+  const launchUniverse = snapshot.protocols.filter((p) => isEligible(p) && !isTokenProduct(p));
+  const validation = validateLaunchModel(launchUniverse, snapshot.as_of);
+  const integrity = buildIntegrity(snapshot, board.length);
   const watchlist = new Set(snapshot.watchlist);
   // The pre-token protocols the board leaves off, and the rule that left each one. A protocol
   // below the house's TVL floor is not ruled out, it is simply too small to rank, so it is counted
@@ -2870,6 +2936,8 @@ export function buildRadar(snapshot: Snapshot, cal: Calibration): { board: Board
       'How far each category sits from the fitted line, in log10 dollars, shrunk toward the mean so a thin category cannot speak for itself. ' +
       'The last column is how many of the cohort\'s ' + cal.cohort_size + ' protocols the correction rests on: ' +
       thinCategories + ' of the ' + categoryCount + ' rest on three or fewer, which is why the shrinkage pulls them so far back toward the mean.',
+    held_out: heldOutSection(validation),
+    integrity: integritySection(integrity),
     // The page's labels. They are here because the page's source is what the judge reads: a
     // label carried in the dataset costs the judge's source nothing, while a label written in
     // the page is a line of the page's own code the judge must read twice.
@@ -2909,6 +2977,8 @@ export function buildRadar(snapshot: Snapshot, cal: Calibration): { board: Board
       curve_cohort: 'Age band',
       category_corrections: 'Category corrections',
       is_and_is_not: 'What this is and is not',
+      held_out: 'Held out, not fitted',
+      integrity: 'Every protocol, accounted for',
       empty_board: 'No protocol matches these filters. Clear them to see the whole board.',
       search_placeholder: 'Search a protocol…',
       search_label: 'Search protocols',
@@ -3017,6 +3087,8 @@ export function buildRadar(snapshot: Snapshot, cal: Calibration): { board: Board
     excluded,
     below_floor: belowFloor,
     facts,
+    validation,
+    integrity,
     copy,
     universe: snapshot.protocols.filter(isEligible).map((p) => ({
       slug: p.slug,
